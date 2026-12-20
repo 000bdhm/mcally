@@ -3,7 +3,6 @@ package dev.mcally.fabric.client.mixin;
 import com.mojang.blaze3d.vertex.PoseStack;
 import dev.mcally.fabric.client.McallyFabricClient;
 import dev.mcally.fabric.client.RelationRenderState;
-import dev.mcally.relation.McallyConfig;
 import dev.mcally.relation.Relation;
 import net.minecraft.client.renderer.SubmitNodeCollector;
 import net.minecraft.client.renderer.entity.player.AvatarRenderer;
@@ -39,13 +38,14 @@ public abstract class AvatarRendererMixin {
             CameraRenderState camera, CallbackInfo ci
     ) {
         Relation relation = ((RelationRenderState) state).mcally$getRelation();
-        McallyConfig config = McallyFabricClient.currentConfig();
-        if (relation == null || state.nameTag == null || !config.shows(relation)) {
+        if (relation == null || relation == Relation.NEUTRAL || state.nameTag == null
+                || !McallyFabricClient.shows(relation)) {
             return;
         }
-        Component line = Component.literal(config.labelOf(relation)).withColor(config.colorOf(relation));
+        Component line = Component.literal(McallyFabricClient.labelOf(relation))
+                .withColor(McallyFabricClient.colorOf(relation));
         // Marker height gap above the vanilla nametag, doubled when a score line sits below it.
-        float lift = (state.scoreText != null ? 2 : 1) * config.labelHeightPx * 0.025F;
+        float lift = (state.scoreText != null ? 2 : 1) * McallyFabricClient.labelHeightPx() * 0.025F;
         int offset = state.showExtraEars ? -10 : 0;
         poseStack.pushPose();
         poseStack.translate(0.0F, lift, 0.0F);

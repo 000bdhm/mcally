@@ -134,4 +134,15 @@ class McallyConfigTest {
         Files.createDirectory(directory);
         assertFalse(McallyConfig.save(directory, new McallyConfig()));
     }
+
+    @Test
+    void malformedUnicodeFallsBackToDefaults() throws Exception {
+        Path file = dir.resolve("malformed.properties");
+        Files.writeString(file, "syncLogs=true\nautoFetch=false\ntownLabel=\\uZZZZ\n");
+        McallyConfig config = McallyConfig.load(file);
+
+        assertTrue(config.autoFetch);
+        assertFalse(config.syncLogs);
+        assertEquals("TOWN", config.townLabel);
+    }
 }

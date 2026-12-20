@@ -16,7 +16,12 @@ import net.minecraft.network.chat.Style;
 /** Mod Menu settings screen; edits a copy of the config and applies it on close. */
 public final class McallyConfigScreen extends Screen {
     private static final int PANEL_WIDTH = 360;
-    private static final int ROW_HEIGHT = 22;
+    private static final int ROW_HEIGHT = 20;
+    private static final int TITLE_HEIGHT = 14;
+    private static final int HEADER_HEIGHT = 12;
+    private static final int CAPTION_HEIGHT = 10;
+    private static final int STATUS_HEIGHT = 12;
+    private static final int BUTTON_GAP = 2;
     private static final int GAP = 4;
     private static final int HALF_WIDTH = (PANEL_WIDTH - GAP * 2) / 2;
     private static final int HALF_LABEL_WIDTH = 82;
@@ -44,20 +49,20 @@ public final class McallyConfigScreen extends Screen {
     protected void init() {
         int left = (this.width - PANEL_WIDTH) / 2;
         this.panelLeft = left;
-        // title + 2 headers + 3 rows + column captions + 4 relation rows + buttons
-        int contentHeight = 16 + 2 * 16 + 3 * ROW_HEIGHT + 14 + 4 + 12 + 4 * ROW_HEIGHT + 8 + 20;
-        int y = Math.max(8, (this.height - contentHeight) / 2);
+        int contentHeight = TITLE_HEIGHT + HEADER_HEIGHT + 3 * ROW_HEIGHT + STATUS_HEIGHT
+                + HEADER_HEIGHT + CAPTION_HEIGHT + 4 * ROW_HEIGHT + BUTTON_GAP + ROW_HEIGHT;
+        int y = Math.max(0, (this.height - contentHeight) / 2);
 
         // ----- Title -----
         Component title = this.title.copy().withStyle(ChatFormatting.BOLD);
         int titleWidth = this.font.width(title);
         this.addRenderableWidget(new StringWidget(left + (PANEL_WIDTH - titleWidth) / 2, y,
                 Math.max(1, titleWidth), 12, title, this.font));
-        y += 16;
+        y += TITLE_HEIGHT;
 
         // ----- Server sync section -----
         addHeader(left, y, "Server sync");
-        y += 16;
+        y += HEADER_HEIGHT;
 
         CycleButton<Boolean> autoFetch = CycleButton.onOffBuilder(this.working.autoFetch)
                 .create(left, y, HALF_WIDTH, 20, Component.literal("Auto-sync"),
@@ -87,18 +92,18 @@ public final class McallyConfigScreen extends Screen {
                 "Height of the marker label above players.", this.working.labelHeightPx, 3);
         y += ROW_HEIGHT;
 
-        this.statusWidget = new StringWidget(left, y + 2, PANEL_WIDTH, 12, Component.empty(), this.font);
+        this.statusWidget = new StringWidget(left, y + 1, PANEL_WIDTH, 10, Component.empty(), this.font);
         this.addRenderableWidget(this.statusWidget);
         updateStatus();
-        y += 14 + 4;
+        y += STATUS_HEIGHT;
 
         // ----- Relations section -----
         addHeader(left, y, "Relations");
-        y += 16;
+        y += HEADER_HEIGHT;
         addCaption(left, y, "Show", 84);
         addCaption(left + 88, y, "Label", 150);
         addCaption(left + 242, y, "Color (click to pick)", 118);
-        y += 12;
+        y += CAPTION_HEIGHT;
 
         this.townLabelBox = addRelationRow(left, y, "Town", this.working.showTown,
                 v -> this.working.showTown = v, this.working.townLabel,
@@ -115,7 +120,7 @@ public final class McallyConfigScreen extends Screen {
         this.enemyLabelBox = addRelationRow(left, y, "Enemy", this.working.showEnemy,
                 v -> this.working.showEnemy = v, this.working.enemyLabel,
                 this.working.enemyColor, c -> this.working.enemyColor = c);
-        y += ROW_HEIGHT + 8;
+        y += ROW_HEIGHT + BUTTON_GAP;
 
         // ----- Buttons -----
         int buttonLeft = left + (PANEL_WIDTH - 208) / 2;
@@ -163,7 +168,7 @@ public final class McallyConfigScreen extends Screen {
 
     private void addHeader(int left, int y, String text) {
         Component label = Component.literal(text).withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD);
-        this.addRenderableWidget(new StringWidget(left, y + 2, PANEL_WIDTH, 12, label, this.font));
+        this.addRenderableWidget(new StringWidget(left, y + 1, PANEL_WIDTH, 10, label, this.font));
     }
 
     private void addCaption(int x, int y, String text, int width) {
@@ -174,7 +179,7 @@ public final class McallyConfigScreen extends Screen {
     /** Half-width cell: label on the left, number box on the right, tooltip on both. */
     private EditBox addNumberCell(int x, int y, String label, String tooltip, int value, int maxLength) {
         Tooltip tip = Tooltip.create(Component.literal(tooltip));
-        StringWidget text = new StringWidget(x, y + 6, HALF_LABEL_WIDTH, 12,
+        StringWidget text = new StringWidget(x, y + 4, HALF_LABEL_WIDTH, 12,
                 Component.literal(label).withStyle(ChatFormatting.GRAY), this.font);
         text.setTooltip(tip);
         this.addRenderableWidget(text);
@@ -230,7 +235,14 @@ public final class McallyConfigScreen extends Screen {
     /** Copies text fields into the working config (colors and toggles are already live). */
     private void collectFields() {
         this.working.fetchDelaySeconds = parse(this.fetchDelayBox, this.working.fetchDelaySeconds);
-        this.working.refreshSeconds = parse(this.refreshMinutesBox, Math.max(0, this.working.refreshSeconds / 60)) * 60;
+        // Keep sub-minute precision unless the displayed minute value was actually changed.
+        if (this.refreshMinutesBox != null) {
+            int oldMinutes = Math.max(0, this.working.refreshSeconds / 60);
+            int newMinutes = parse(this.refreshMinutesBox, oldMinutes);
+            if (newMinutes != oldMinutes) {
+                this.working.refreshSeconds = newMinutes * 60;
+            }
+        }
         this.working.commandGapMs = parse(this.commandGapBox, this.working.commandGapMs);
         this.working.labelHeightPx = parse(this.markerHeightBox, this.working.labelHeightPx);
         this.working.townLabel = text(this.townLabelBox, this.working.townLabel);
@@ -256,11 +268,7 @@ public final class McallyConfigScreen extends Screen {
     }
 
     private static String text(EditBox box, String fallback) {
-        if (box == null) {
-            return fallback;
-        }
-        String value = box.getValue().trim();
-        return value.isEmpty() ? fallback : value;
+        return box == null ? fallback : box.getValue().trim();
     }
 
     private static String hex(int color) {

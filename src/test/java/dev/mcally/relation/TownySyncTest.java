@@ -289,12 +289,102 @@ class TownySyncTest {
         h.reply("Böyle bir komut yok.");
         assertEquals("nation allylist", h.nextCommand());
         h.reply("Müttefikler [1]: Klikya");
+        assertEquals("nation enemylist", h.nextCommand());
 
         assertEquals(List.of(
                 "checked town online: 2 online",
                 "checked town residents: 1",
                 "checked nation online: unavailable",
                 "checked nation allies: 1"), h.progress);
+    }
+
+    @Test
+    void aggregatesProgressOnceAcrossPaginatedReplies() {
+        Harness h = new Harness();
+        assertEquals("town online", h.nextCommand());
+        h.reply("Online in Town [1]: Alice");
+        assertTrue(h.replyPage("Page 1 of 2", null));
+        assertEquals("town online 2", h.nextCommand());
+        h.reply("Online in Town [1]: Bob");
+        assertTrue(h.replyPage("Page 2 of 2", null));
+        assertEquals("town reslist", h.nextCommand());
+
+        assertEquals(List.of("checked town online: 2 online"), h.progress);
+    }
+
+    @Test
+    void aggregatesProgressAcrossEnemyAndEnemiedByLines() {
+        Harness h = new Harness();
+        assertEquals("town online", h.nextCommand());
+        replyEmptyTownOnline(h);
+        assertEquals("town reslist", h.nextCommand());
+        h.reply("Residents [1]: Alice");
+        assertEquals("nation online", h.nextCommand());
+        h.reply("Online in Nation [0]: ");
+        assertEquals("nation allylist", h.nextCommand());
+        h.reply("Allies [1]: Redland");
+        assertEquals("nation enemylist", h.nextCommand());
+        h.reply("Enemies [1]: Dark");
+        h.reply("Enemied by [1]: Foes");
+        assertEquals("town allylist", h.nextCommand());
+
+        assertEquals(List.of(
+                "checked town online: 0 online",
+                "checked town residents: 1",
+                "checked nation online: 0 online",
+                "checked nation allies: 1",
+                "checked nation enemies: 2"), h.progress);
+    }
+
+    @Test
+    void unrelatedSystemLineDoesNotFailActiveQuery() {
+        Harness h = new Harness();
+        assertEquals("town online", h.nextCommand());
+        h.chat("[Server] Alice joined the game");
+        h.now += 50;
+        assertTrue(h.replyPage("Online in Town [1]: Alice", null));
+        assertEquals("town reslist", h.nextCommand());
+
+        assertEquals(Relation.TOWN, h.store.relationOf("Alice"));
+        assertEquals(List.of("checked town online: 1 online"), h.progress);
+    }
+
+    @Test
+    void ignoresOversizedPageNumbers() {
+        Harness h = new Harness();
+        assertEquals("town online", h.nextCommand());
+        h.reply("Online in Town [1]: Alice");
+        assertTrue(h.replyPage("Page 999999999999999999999 of 2", null));
+        assertEquals("town reslist", h.nextCommand());
+        assertEquals(Relation.TOWN, h.store.relationOf("Alice"));
+
+        h.reply("Residents [1]: Alice");
+        assertTrue(h.replyPage("<<< 1 / 999999999999999999999 >>>", null));
+        assertEquals("nation online", h.nextCommand());
+    }
+
+    @Test
+    void capsFollowedPagesAtMaxPages() {
+        Harness h = new Harness();
+        assertEquals("town online", h.nextCommand());
+        replyEmptyTownOnline(h);
+        assertEquals("town reslist", h.nextCommand());
+        h.reply("Residents [1]: Alice");
+
+        int sentPages = 1;
+        String next = null;
+        for (int page = 2; page <= 25; page++) {
+            assertTrue(h.replyPage("Page 1 of 25", "/town reslist " + page));
+            next = h.nextCommand();
+            if (!next.equals("town reslist " + page)) {
+                break;
+            }
+            sentPages++;
+            h.reply("Residents [1]: Alice");
+        }
+
+        assertEquals(20, sentPages);
+        assertEquals("nation online", next);
     }
 
     @Test
@@ -353,6 +443,8 @@ class TownySyncTest {
     void stripsFormattingCodes() {
         assertEquals("Online in Town [1]: Alice", TownySync.stripFormatting("§2Online in Town [1]§7: §aAlice"));
         assertEquals("x", TownySync.stripFormatting("&ax&r"));
+        assertEquals("Alice", TownySync.stripFormatting("§x§f§f§5§5§5§5Alice"));
+        assertEquals("Alice", TownySync.stripFormatting("&x&F&F&5&5&5&5Alice"));
         assertNotNull(TownySync.stripFormatting(""));
     }
 

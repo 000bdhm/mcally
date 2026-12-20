@@ -118,8 +118,9 @@ public final class McallyConfig {
         if (existed) {
             try (Reader reader = Files.newBufferedReader(file)) {
                 props.load(reader);
-            } catch (IOException ignored) {
-                // Keep defaults when the config cannot be read.
+            } catch (IOException | IllegalArgumentException ignored) {
+                // Keep defaults when the config cannot be read or is malformed.
+                props.clear();
             }
         }
         config.autoFetch = Boolean.parseBoolean(props.getProperty("autoFetch", "true").trim());

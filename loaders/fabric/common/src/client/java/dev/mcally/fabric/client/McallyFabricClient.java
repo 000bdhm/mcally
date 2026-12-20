@@ -1,6 +1,7 @@
 package dev.mcally.fabric.client;
 
 import dev.mcally.relation.McallyConfig;
+import dev.mcally.relation.Relation;
 import dev.mcally.relation.RelationStore;
 import dev.mcally.relation.TownySync;
 import java.nio.file.Path;
@@ -24,6 +25,7 @@ public final class McallyFabricClient implements ClientModInitializer {
     public static final RelationStore STORE = new RelationStore();
 
     private static McallyConfig config = new McallyConfig();
+    private static volatile McallyConfig renderConfig = new McallyConfig();
     private static TownySync sync = new TownySync(STORE, config.commandGapMs);
     private static boolean pendingStart;
     private static boolean skipLogged;
@@ -36,6 +38,7 @@ public final class McallyFabricClient implements ClientModInitializer {
     public void onInitializeClient() {
         Path path = configPath();
         config = McallyConfig.load(path);
+        renderConfig = config.copy();
         sync = newSync();
 
         // Cancel command replies before they reach chat; only the local sync summary is shown.
@@ -78,10 +81,28 @@ public final class McallyFabricClient implements ClientModInitializer {
         return config.copy();
     }
 
+    /** Read-only render snapshot; avoids copying config for every rendered entity. */
+    public static boolean shows(Relation relation) {
+        return renderConfig.shows(relation);
+    }
+
+    public static String labelOf(Relation relation) {
+        return renderConfig.labelOf(relation);
+    }
+
+    public static int colorOf(Relation relation) {
+        return renderConfig.colorOf(relation);
+    }
+
+    public static int labelHeightPx() {
+        return renderConfig.labelHeightPx;
+    }
+
     /** Applies settings from the Mod Menu screen, saves them, and reschedules the next sync. */
     public static void applyConfig(McallyConfig updated) {
         updated.sanitize();
         config = updated;
+        renderConfig = updated.copy();
         manualSyncRequested = false;
         sync.stop();
         sync = newSync();
@@ -215,16 +236,19 @@ public final class McallyFabricClient implements ClientModInitializer {
 
     private static String nextPageCommand(Component message) {
         String best = null;
-        int bestPage = Integer.MIN_VALUE;
+        int bestPage = 0;
         Deque<Component> pending = new ArrayDeque<>();
         pending.push(message);
         while (!pending.isEmpty()) {
             Component part = pending.pop();
             if (part.getStyle().getClickEvent() instanceof ClickEvent.RunCommand run) {
                 String command = run.command();
-                if (command != null && !command.isBlank() && trailingNumber(command) >= bestPage) {
-                    bestPage = trailingNumber(command);
-                    best = command.startsWith("/") ? command.substring(1) : command;
+                if (command != null && !command.isBlank()) {
+                    int page = trailingNumber(command);
+                    if (page > bestPage) {
+                        bestPage = page;
+                        best = command.startsWith("/") ? command.substring(1) : command;
+                    }
                 }
             }
             pending.addAll(part.getSiblings());

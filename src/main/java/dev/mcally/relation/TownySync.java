@@ -54,6 +54,11 @@ public final class TownySync {
         int page = 1;
         String nextPageCommand;
         int nextPageNumber;
+        int pagesSent;
+        long suspectErrorAt = -1;
+        int totalCount;
+        boolean reported;
+        final Set<String> visitedPages = new HashSet<>();
 
         Query(Kind kind, String command, String fallback) {
             this.kind = kind;
@@ -65,16 +70,19 @@ public final class TownySync {
 
     private static final long RESPONSE_TIMEOUT_MS = 2000;
     private static final long REPLY_QUIET_MS = 250;
+    // Unrecognized lines may be unrelated system chat; wait briefly for the real answer before failing fast.
+    private static final long ERROR_GRACE_MS = 300;
     private static final long ERROR_SUPPRESS_MS = 1000;
     private static final int MAX_PAGES = 20;
     private static final Pattern LIST_LINE = Pattern.compile("^(.+?)\\s*\\[\\d+\\]\\s*:\\s*(.*)$");
     private static final Pattern PAGE_LINE = Pattern.compile("(?i)\\bPage\\s+(\\d+)\\s+of\\s+(\\d+)\\b");
     // Localized Towny footers keep the <<< ... >>> buttons; accept any language's "current / total" text.
     private static final Pattern CLICKABLE_PAGE_LINE = Pattern.compile("(?i)<<<.*?(\\d+)\\s*(?:of|von|sur|de|iz|z|/)\\s*(\\d+).*?>>>");
+    private static final Pattern HEX_FORMATTING = Pattern.compile("(?i)[§&]x(?:[§&][0-9a-f]){6}");
     private static final Pattern FORMATTING = Pattern.compile("(?i)[§&][0-9a-fk-or]");
     private static final Pattern TOWNY_PREFIX = Pattern.compile("(?i)^\\[towny\\]\\s*");
     private static final Pattern PLAYER_NAME = Pattern.compile("[A-Za-z0-9_]{1,16}");
-    private static final Pattern EMPTY_ONLINE_LINE = Pattern.compile("^0\\b.*:");
+    private static final Pattern EMPTY_ONLINE_LINE = Pattern.compile("^0\\b.*:.*");
     private static final String[] ERROR_CONTINUATIONS = {
             "unknown or incomplete command", "böyle bir komut yok", "such command"
     };
@@ -116,7 +124,9 @@ public final class TownySync {
         queue.clear();
         enqueued.clear();
         active = null;
+        activeSentAt = 0;
         activeAnsweredAt = 0;
+        readyAt = 0;
         suppressErrorsUntil = 0;
     }
 
@@ -145,8 +155,11 @@ public final class TownySync {
                 active.command = active.nextPageCommand;
                 active.page = active.nextPageNumber;
                 active.nextPageCommand = null;
+                active.visitedPages.add(active.command);
+                active.pagesSent++;
                 activeSentAt = nowMs;
                 activeAnsweredAt = 0;
+                active.suspectErrorAt = -1;
                 return active.command;
             }
             if (activeAnsweredAt > 0) {
@@ -154,9 +167,10 @@ public final class TownySync {
                     return null;
                 }
                 long answeredAt = activeAnsweredAt;
-                active = null;
-                activeAnsweredAt = 0;
+                completeActive();
                 readyAt = Math.max(readyAt, answeredAt + Math.max(gapMs, REPLY_QUIET_MS));
+            } else if (active.suspectErrorAt >= 0 && nowMs - active.suspectErrorAt >= ERROR_GRACE_MS) {
+                failActive(nowMs);
             } else if (nowMs - activeSentAt >= RESPONSE_TIMEOUT_MS) {
                 failActive(nowMs);
             } else {
@@ -173,6 +187,8 @@ public final class TownySync {
         active = queue.poll();
         activeSentAt = nowMs;
         activeAnsweredAt = 0;
+        active.visitedPages.add(active.command);
+        active.pagesSent = 1;
         return active.command;
     }
 
@@ -194,8 +210,11 @@ public final class TownySync {
         if (plain.isEmpty()) {
             return false;
         }
+        if (nowMs < suppressErrorsUntil && isErrorContinuation(plain)) {
+            return true;
+        }
         if (active == null) {
-            return nowMs < suppressErrorsUntil && isErrorContinuation(plain);
+            return false;
         }
         String body = TOWNY_PREFIX.matcher(plain).replaceFirst("");
         Matcher page = PAGE_LINE.matcher(body);
@@ -204,8 +223,7 @@ public final class TownySync {
         }
         Matcher localizedPage = CLICKABLE_PAGE_LINE.matcher(body);
         if (localizedPage.find()) {
-            return onPageLine(Integer.parseInt(localizedPage.group(1)),
-                    Integer.parseInt(localizedPage.group(2)), nextPageCommand, nowMs);
+            return onPageLine(localizedPage, nextPageCommand, nowMs);
         }
         // A localized page footer may not say "Page X of Y"; the clickable next-page command is enough.
         if (nextPageCommand != null && !nextPageCommand.isBlank() && trailingNumber(nextPageCommand) > active.page) {
@@ -214,51 +232,71 @@ public final class TownySync {
         // The active query decides what the list means, so labels are never matched: works in any language.
         ListLine line = parseListLine(body);
         if (line != null) {
+            active.suspectErrorAt = -1;
             apply(active.kind, line);
+            active.totalCount += countFor(active.kind, line.items);
             activeAnsweredAt = nowMs;
-            int count = switch (active.kind) {
-                case TOWN_ONLINE, TOWN_RESLIST, NATION_ONLINE -> playerNames(line.items).size();
-                default -> line.items.size();
-            };
-            reportProgress(active.kind, count, false);
             return true;
         }
         if (isTitleLine(body)) {
+            active.suspectErrorAt = -1;
             return true;
         }
         if (isEmptyOnlineLine(active.kind, body)) {
+            active.suspectErrorAt = -1;
+            active.totalCount = 0;
             activeAnsweredAt = nowMs;
-            reportProgress(active.kind, 0, false);
             return true;
         }
         if (activeAnsweredAt > 0) {
             // Quiet window after a good answer: leave unrelated system messages alone.
             return false;
         }
-        // Anything else (unknown command, no permission, not in a town/nation, no enemies...) is a
-        // failed query in any language: hide it and move on or fall back right away.
-        suppressErrorsUntil = nowMs + ERROR_SUPPRESS_MS;
-        failActive(nowMs);
+        if (isErrorContinuation(plain) && active.suspectErrorAt >= 0) {
+            return true;
+        }
+        // Anything else is a possible failed query in any language. Hide it but keep the query
+        // alive briefly so an unrelated system message does not cause a false failure.
+        if (active.suspectErrorAt < 0) {
+            active.suspectErrorAt = nowMs;
+        }
         return true;
     }
 
+    private static int countFor(Kind kind, List<String> items) {
+        return switch (kind) {
+            case TOWN_ONLINE, TOWN_RESLIST, NATION_ONLINE -> playerNames(items).size();
+            default -> items.size();
+        };
+    }
+
     private boolean onPageLine(Matcher page, String nextPageCommand, long nowMs) {
-        return onPageLine(Integer.parseInt(page.group(1)), Integer.parseInt(page.group(2)), nextPageCommand, nowMs);
+        return onPageLine(parsePageNumber(page.group(1)), parsePageNumber(page.group(2)),
+                nextPageCommand, nowMs);
+    }
+
+    private static int parsePageNumber(String digits) {
+        try {
+            return Integer.parseInt(digits);
+        } catch (NumberFormatException e) {
+            return -1;
+        }
     }
 
     private boolean onPageLine(int current, int total, String nextPageCommand, long nowMs) {
-        if (current >= 1 && total > current && current < MAX_PAGES) {
+        if (current >= 1 && total > current && active.pagesSent < MAX_PAGES) {
             String candidate = nextPageCommand == null || nextPageCommand.isBlank()
                     ? active.baseCommand + " " + (current + 1)
                     : nextPageCommand.trim();
             if (candidate.startsWith("/")) {
                 candidate = candidate.substring(1);
             }
-            // A footer that points back at the command we just sent would loop forever; finish instead.
-            if (!candidate.equals(active.command)) {
+            // Skip commands we already sent or that point back at the current command to avoid loops.
+            if (!candidate.equals(active.command) && !active.visitedPages.contains(candidate)) {
                 active.page = current;
                 active.nextPageNumber = current + 1;
                 active.nextPageCommand = candidate;
+                active.suspectErrorAt = -1;
                 activeAnsweredAt = 0;
                 readyAt = nowMs + gapMs;
                 return true;
@@ -266,6 +304,7 @@ public final class TownySync {
         }
         active.page = Math.max(1, current);
         active.nextPageCommand = null;
+        active.suspectErrorAt = -1;
         activeAnsweredAt = nowMs;
         return true;
     }
@@ -286,6 +325,16 @@ public final class TownySync {
         }
     }
 
+    private void completeActive() {
+        if (active == null) {
+            return;
+        }
+        Query done = active;
+        active = null;
+        activeAnsweredAt = 0;
+        reportProgress(done, done.totalCount, false);
+    }
+
     private void failActive(long nowMs) {
         if (active == null) {
             return;
@@ -293,15 +342,19 @@ public final class TownySync {
         Query failed = active;
         active = null;
         activeAnsweredAt = 0;
-        reportProgress(failed.kind, 0, true);
+        suppressErrorsUntil = nowMs + ERROR_SUPPRESS_MS;
+        reportProgress(failed, 0, true);
         if (failed.fallback != null) {
             queue.addFirst(new Query(failed.kind, failed.fallback, null));
         }
         readyAt = nowMs + gapMs;
     }
 
-    private void reportProgress(Kind kind, int count, boolean failed) {
-        String label = switch (kind) {
+    private void reportProgress(Query query, int count, boolean failed) {
+        if (query.reported) {
+            return;
+        }
+        String label = switch (query.kind) {
             case TOWN_ONLINE -> "town online";
             case TOWN_RESLIST -> "town residents";
             case NATION_ONLINE -> "nation online";
@@ -314,9 +367,10 @@ public final class TownySync {
         if (label == null) {
             return;
         }
+        query.reported = true;
         if (failed) {
             progress.accept("checked " + label + ": unavailable");
-        } else if (kind == Kind.TOWN_ONLINE || kind == Kind.NATION_ONLINE) {
+        } else if (query.kind == Kind.TOWN_ONLINE || query.kind == Kind.NATION_ONLINE) {
             progress.accept("checked " + label + ": " + count + " online");
         } else {
             progress.accept("checked " + label + ": " + count);
@@ -396,7 +450,8 @@ public final class TownySync {
     }
 
     public static String stripFormatting(String raw) {
-        String stripped = FORMATTING.matcher(raw).replaceAll("");
+        String stripped = HEX_FORMATTING.matcher(raw).replaceAll("");
+        stripped = FORMATTING.matcher(stripped).replaceAll("");
         return stripped.replace('§', ' ').trim();
     }
 
