@@ -1,0 +1,90 @@
+plugins {
+    id 'java'
+    id 'idea'
+    id 'eclipse'
+    id 'net.minecraftforge.gradle' version '7.0.42'
+}
+
+def mod = new Properties()
+file('../../../mod.properties').withInputStream { mod.load(it) }
+
+version = mod.mod_version
+group = mod.mod_group
+
+base {
+    archivesName = "${mod.mod_id}-forge-${minecraft_version}"
+}
+
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(25)
+    }
+}
+
+sourceSets {
+    main {
+        java.srcDir('../../../src/main/java')
+        resources.srcDir('../../../src/main/resources')
+        resources.srcDir('src/generated/resources')
+    }
+}
+
+minecraft {
+    runs {
+        configureEach {
+            workingDir = layout.projectDirectory.dir('run')
+
+            systemProperty 'eventbus.api.strictRuntimeChecks', 'true'
+            systemProperty 'forge.enabledGameTestNamespaces', mod.mod_id
+        }
+
+        register('client')
+
+        register('server') {
+            args '--nogui'
+        }
+
+        register('gameTestServer')
+
+        register('data') {
+            workingDir = layout.projectDirectory.dir('run-data')
+
+            args '--mod', mod.mod_id, '--all', '--output', layout.projectDirectory.dir('src/generated/resources'), '--existing', layout.projectDirectory.dir('src/main/resources')
+        }
+    }
+}
+
+repositories {
+    minecraft.mavenizer(it)
+    maven fg.forgeMaven
+    maven fg.minecraftLibsMaven
+    mavenCentral()
+}
+
+dependencies {
+    implementation minecraft.dependency("net.minecraftforge:forge:${minecraft_version}-${forge_version}")
+    annotationProcessor "net.minecraftforge:eventbus-validator:${eventbus_version}"
+}
+
+def replaceProperties = [
+    mod_id         : mod.mod_id,
+    mod_name       : mod.mod_name,
+    mod_version    : mod.mod_version,
+    mod_license    : mod.mod_license,
+    mod_authors    : mod.mod_authors,
+    mod_description: mod.mod_description,
+    minecraft_version: minecraft_version,
+    forge_spec     : forge_spec,
+]
+
+tasks.named('processResources', ProcessResources) {
+    inputs.properties replaceProperties
+    filesMatching(['META-INF/mods.toml', 'pack.mcmeta']) {
+        expand replaceProperties
+    }
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+    options.release = 25
+}

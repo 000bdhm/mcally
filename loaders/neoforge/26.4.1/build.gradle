@@ -1,0 +1,106 @@
+plugins {
+    id 'java-library'
+    id 'maven-publish'
+    id 'net.neoforged.moddev' version "${moddev_version}"
+    id 'idea'
+}
+
+def mod = new Properties()
+file('../../../mod.properties').withInputStream { mod.load(it) }
+
+version = mod.mod_version
+group = mod.mod_group
+
+base {
+    archivesName = "${mod.mod_id}-neoforge-${minecraft_version}"
+}
+
+sourceSets {
+    main {
+        java.srcDir('../../../src/main/java')
+        resources.srcDir('../../../src/main/resources')
+        resources.srcDir('src/generated/resources')
+    }
+}
+
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(25)
+    }
+}
+
+neoForge {
+    version = project.neo_version
+
+    runs {
+        client {
+            client()
+            systemProperty 'neoforge.enabledGameTestNamespaces', mod.mod_id
+        }
+
+        server {
+            server()
+            programArgument '--nogui'
+            systemProperty 'neoforge.enabledGameTestNamespaces', mod.mod_id
+        }
+
+        gameTestServer {
+            type = 'gameTestServer'
+            systemProperty 'neoforge.enabledGameTestNamespaces', mod.mod_id
+        }
+
+        data {
+            clientData()
+            programArguments.addAll '--mod', mod.mod_id, '--all', '--output', file('src/generated/resources/').getAbsolutePath(), '--existing', file('src/main/resources/').getAbsolutePath()
+        }
+
+        configureEach {
+            logLevel = org.slf4j.event.Level.DEBUG
+        }
+    }
+
+    mods {
+        "${mod.mod_id}" {
+            sourceSet(sourceSets.main)
+        }
+    }
+}
+
+configurations {
+    runtimeClasspath.extendsFrom localRuntime
+}
+
+def replaceProperties = [
+    minecraft_version      : minecraft_version,
+    minecraft_version_range: minecraft_version_range,
+    neo_version            : neo_version,
+    mod_id                 : mod.mod_id,
+    mod_name               : mod.mod_name,
+    mod_license            : mod.mod_license,
+    mod_version            : mod.mod_version,
+    mod_authors            : mod.mod_authors,
+    mod_description        : mod.mod_description,
+]
+
+tasks.register('generateModMetadata', ProcessResources) {
+    inputs.properties replaceProperties
+    expand replaceProperties
+    from 'src/main/templates'
+    into layout.buildDirectory.dir('generated/sources/modMetadata')
+}
+
+sourceSets.main.resources.srcDir(tasks.named('generateModMetadata'))
+neoForge.ideSyncTask tasks.named('generateModMetadata')
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+    options.release = 25
+}
+
+publishing {
+    publications {
+        register('mavenJava', MavenPublication) {
+            from components.java
+        }
+    }
+}

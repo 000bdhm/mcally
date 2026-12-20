@@ -1,0 +1,30 @@
+# Gradle
+.gradle/
+build/
+
+# IDE
+.idea/
+*.iml
+*.ipr
+*.iws
+out/
+bin/
+.classpath
+.project
+.settings/
+
+# Run directories
+run/
+run-data/
+
+# Forge
+forge*changelog.txt
+*.log
+
+# Obsidian
+.obsidian/
+.obsidian-mcp/
+
+# OS
+.DS_Store
+Thumbs.db
